@@ -119,6 +119,14 @@ private func isReaped(_ pid: pid_t?) -> Bool {
     #expect(success.result == .success(Data("recovered".utf8)))
 }
 
+/// nettop checks for key presses while it waits between samples. At the end of its input, such as /dev/null, it checks
+/// nonstop and uses a whole core.
+@Test func childInputStaysOpenButIdle() throws {
+    // cat returns as soon as its input ends.
+    let outcome = try #require(runFixture("exec cat", timeout: 0.2))
+    #expect(outcome.result == .timedOut)
+}
+
 @Test func spawnFailureIsDistinctFromChildExit() {
     let result = BoundedProcessRunner().run(executable: "/path/that/does/not/exist", arguments: [], timeout: 0.1)
     guard case .failure(.spawn(let code)) = result else {

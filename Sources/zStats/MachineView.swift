@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Darwin
+import StatsCore
 
 struct MachineInfo: Sendable {
     var name = "This Mac"
@@ -61,11 +62,10 @@ struct MachineInfo: Sendable {
         }.joined(separator: "\n")
         if info.graphics.isEmpty { info.graphics = "Not reported" }
         if let volume = try? URL(fileURLWithPath: "/System/Volumes/Data").resourceValues(forKeys: [.volumeNameKey, .volumeTotalCapacityKey]) {
-            let capacity = Double(volume.volumeTotalCapacity ?? 0) / 1e12
-            info.disks = "\(volume.volumeName ?? "Startup disk") (\(String(format: capacity >= 1 ? "%.0f TB" : "%.2f TB", capacity)))"
+            info.disks = "\(volume.volumeName ?? "Startup disk") (\(Format.storage(volume.volumeTotalCapacity.map(Double.init), decimals: 0)))"
         }
         let version = ProcessInfo.processInfo.operatingSystemVersion
-        let number = "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+        let number = "\(version.majorVersion).\(version.minorVersion)" + (version.patchVersion > 0 ? ".\(version.patchVersion)" : "")
         info.system = version.majorVersion == 26 ? "macOS Tahoe (\(number))" : "macOS \(number)"
         return info
     }
@@ -99,8 +99,11 @@ struct MachineInfo: Sendable {
         displays = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
             let mode = CGDisplayCopyDisplayMode(id)
-            let width = mode?.pixelWidth ?? CGDisplayPixelsWide(id)
-            let height = mode?.pixelHeight ?? CGDisplayPixelsHigh(id)
+            // At a scaled setting, macOS draws more pixels than the display has and shrinks the result to fit.
+            let modes = CGDisplayCopyAllDisplayModes(id, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as? [CGDisplayMode]
+            let native = modes?.first { $0.ioFlags & UInt32(kDisplayModeNativeFlag) != 0 } ?? mode
+            let width = native?.pixelWidth ?? CGDisplayPixelsWide(id)
+            let height = native?.pixelHeight ?? CGDisplayPixelsHigh(id)
             let hz = mode.map { $0.refreshRate > 0 ? Int($0.refreshRate.rounded()) : screen.maximumFramesPerSecond } ?? screen.maximumFramesPerSecond
             return "\(screen.localizedName)\n\(width) × \(height), \(hz) Hz"
         }.joined(separator: "\n")
@@ -127,7 +130,7 @@ struct MachineView: View {
                     ])
                     machineGroup([("Model identifier", info.model), ("Model year", info.year), ("Serial number", info.serial)])
                     TimelineView(.periodic(from: .now, by: 60)) { _ in
-                        let uptime = Int(ProcessInfo.processInfo.systemUptime)
+                        let uptime = Int(SystemSnapshot.timeSinceStartup)
                         machineGroup([("Uptime", "\(uptime / 86400) days, \(uptime / 3600 % 24) hours")])
                     }
                 } else {

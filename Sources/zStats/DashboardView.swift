@@ -39,7 +39,7 @@ struct DashboardView: View {
             Circle().fill(store.referenceMode ? Metric.projects.color : Metric.network.color).frame(width: 5, height: 5)
             Text(store.referenceMode ? "Reference data" : store.sampled ? "Live" : "Loading…").font(.system(size: 10, weight: .medium))
             if store.referenceMode { Text("Simulated readings").font(.system(size: 10)).foregroundStyle(.tertiary) }
-            else { Text("\(store.snapshot.apps.count) groups · \(store.snapshot.apps.reduce(0) { $0 + $1.processes.count }) processes").font(.system(size: 10)).foregroundStyle(.tertiary) }
+            else { let apps = store.apps(for: .memory); Text("\(apps.count) groups · \(apps.reduce(0) { $0 + $1.processes.count }) processes").font(.system(size: 10)).foregroundStyle(.tertiary) }
             Spacer()
             if store.selected != .projects && store.selected != .sensors {
                 HStack(spacing: 2) {

@@ -16,7 +16,7 @@ struct BarHistory: View {
                 context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(color.opacity(0.88)))
             }
         }.padding(6).background(color.opacity(0.065), in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityLabel("Recent history, \(values.count) samples")
+            .accessibilityLabel("Recent history, \(values.compactMap { $0 }.count) samples")
     }
 }
 
@@ -55,7 +55,7 @@ struct AreaHistory: View {
             }
         }.overlay {
             if values.compactMap({ $0 }).count < 2 { Text("Collecting history…").font(.system(size: 11)).foregroundStyle(.secondary) }
-        }.accessibilityLabel("History chart with \(values.count) samples")
+        }.accessibilityLabel("History chart with \(values.compactMap { $0 }.count) samples")
     }
 }
 
@@ -77,7 +77,7 @@ struct Donut: View {
             }.padding(10)
         }.padding(6).frame(width: 94, height: 94)
     }
-    private var total: Double { max(segments.reduce(0) { $0 + max(0, $1.value) }, 1) }
+    private var total: Double { let sum = segments.reduce(0) { $0 + max(0, $1.value) }; return sum > 0 ? sum : 1 }
     private func start(_ index: Int) -> Double { segments.prefix(index).reduce(0) { $0 + max(0, $1.value) } / total }
     private func end(_ index: Int) -> Double { start(index) + max(0, segments[index].value) / total }
 }

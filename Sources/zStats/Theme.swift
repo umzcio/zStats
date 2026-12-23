@@ -55,20 +55,18 @@ struct MiniStat: View {
 }
 
 enum Format {
-    static func bytes(_ value: Double?, decimals: Int = 2) -> (String, String) {
-        guard let value, value.isFinite, value >= 0 else { return ("—", "") }
-        let units = ["B", "kB", "MB", "GB", "TB"]
-        let exponent = value > 0 ? min(4, max(0, Int(log10(value) / 3))) : 0
-        let scaled = value / pow(1000, Double(exponent))
-        let precision = exponent < 2 ? 0 : decimals
-        return (String(format: "%.*f", precision, scaled), units[exponent])
+    private static func bytes(_ value: Double?, _ units: ByteUnits, _ decimals: Int) -> String {
+        let (number, unit) = units.format(value, decimals: decimals); return unit.isEmpty ? number : number + " " + unit
     }
-    static func memory(_ value: Double?, decimals: Int = 2) -> String {
-        let (number, unit) = bytes(value, decimals: decimals); return unit.isEmpty ? number : number + " " + unit
-    }
-    static func rate(_ value: Double?) -> String { value == nil ? "—" : memory(value, decimals: 1) + "/s" }
+    static func memory(_ value: Double?, decimals: Int = 2) -> String { bytes(value, .memory, decimals) }
+    /// For narrow columns: whole numbers below a gigabyte.
+    static func shortMemory(_ value: Double?) -> String { memory(value, decimals: (value ?? 0) >= 1_073_741_824 ? 2 : 0) }
+    /// Disk space and network traffic.
+    static func storage(_ value: Double?, decimals: Int = 2) -> String { bytes(value, .storage, decimals) }
+    static func rate(_ value: Double?) -> String { value == nil ? "—" : storage(value, decimals: 1) + "/s" }
     static func percent(_ value: Double?, decimals: Int = 0) -> String { value.map { String(format: "%.*f%%", decimals, $0) } ?? "—" }
     static func number(_ value: Double?, decimals: Int = 0) -> String { value.map { String(format: "%.*f", decimals, $0) } ?? "—" }
+    static func count(_ count: Int, _ one: String, _ many: String) -> String { "\(count) \(count == 1 ? one : many)" }
     static func duration(_ minutes: Double?) -> String {
         guard let minutes, minutes.isFinite, minutes >= 0 else { return "—" }
         let whole = Int(minutes); return whole >= 60 ? "\(whole / 60)h \(whole % 60)m" : "\(whole)m"
@@ -76,15 +74,23 @@ enum Format {
     static func value(_ metric: Metric, _ snapshot: StatsCore.SystemSnapshot, decimals: Int = 2) -> (String, String) {
         switch metric {
         case .cpu, .gpu, .battery: return (number(metric.value(in: snapshot)), "%")
-        case .memory, .disk: return bytes(metric.value(in: snapshot), decimals: decimals)
+        case .memory: return ByteUnits.memory.format(metric.value(in: snapshot), decimals: decimals)
+        case .disk: return ByteUnits.storage.format(metric.value(in: snapshot), decimals: decimals)
         case .network:
-            let value = bytes(snapshot.download, decimals: min(1, decimals)); return (value.0, value.1.isEmpty ? "" : value.1 + "/s")
+            let value = ByteUnits.storage.format(snapshot.download, decimals: min(1, decimals)); return (value.0, value.1.isEmpty ? "" : value.1 + "/s")
         default: return ("—", "")
         }
     }
 }
 
 import StatsCore
+
+extension SystemSnapshot {
+    var batteryTime: (label: String, value: String) { (charging ? "Until Full" : "Remaining", Format.duration(batteryMinutes)) }
+    var batteryPower: (label: String, value: String) {
+        ((batteryWatts ?? 0) < 0 ? "Charging" : "Power Draw", batteryWatts.map { Format.number(abs($0), decimals: 1) + " W" } ?? "—")
+    }
+}
 
 @MainActor final class IconCache {
     static let shared = IconCache()
@@ -108,6 +114,7 @@ extension AppReading {
     private static let companionApps = ["claude": "com.anthropic.claudefordesktop"]
     @MainActor var iconPath: String? {
         if let bundlePath { return bundlePath }
+        if isMacOS { return "/System/Library/CoreServices/Applications/About This Mac.app" }
         guard id.hasPrefix("tool:"), let bundleID = Self.companionApps[URL(fileURLWithPath: id).lastPathComponent] else { return nil }
         return IconCache.shared.companionPath(bundleID: bundleID)
     }

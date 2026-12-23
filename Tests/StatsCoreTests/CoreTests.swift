@@ -38,7 +38,7 @@ import Testing
     let grouped = ProcessGrouper.group(rows)
     #expect(grouped.first { $0.name == "Browser" }?.memory == 2100)
     #expect(grouped.first { $0.name == "Mail" }?.memory == 1050)
-    #expect(grouped.first { $0.name == "com.apple.WebKit.WebContent" }?.processes.map(\.pid) == [23, 24])
+    #expect(grouped.first(where: \.isMacOS)?.processes.map(\.pid) == [23, 24])
     #expect(grouped.first { $0.name == "server" }?.memory == 10)
     #expect(grouped.count == 4)
 }
@@ -84,21 +84,63 @@ import Testing
     #expect(grouped.count == 4)
 }
 
+@Test func macOSBackgroundProcessesShareOneRow() {
+    let services = "/System/Library/CoreServices", cryptex = "/System/Volumes/Preboot/Cryptexes"
+    let rows = [
+        ProcessReading(pid: 10, parentPID: 1, name: "fileproviderd", path: "/System/Library/Frameworks/FileProvider.framework/Support/fileproviderd", memory: 40, cpu: 1),
+        ProcessReading(pid: 11, parentPID: 1, name: "loginwindow", path: "\(services)/loginwindow.app/Contents/MacOS/loginwindow", memory: 70, cpu: 1),
+        ProcessReading(pid: 12, parentPID: 1, name: "linkd", path: "/usr/libexec/linkd", memory: 30, cpu: 1),
+        ProcessReading(pid: 13, parentPID: 1, responsiblePID: 13, name: "com.apple.WebKit.GPU", path: "\(cryptex)/OS/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU", memory: 20, cpu: 1),
+        // Finder and the apps macOS comes with keep their own rows, with whatever works for them
+        ProcessReading(pid: 20, parentPID: 1, name: "Finder", path: "\(services)/Finder.app/Contents/MacOS/Finder", memory: 1, cpu: 1),
+        ProcessReading(pid: 21, parentPID: 1, responsiblePID: 20, name: "QuickLookUIService", path: "/System/Library/Frameworks/QuickLookUI.framework/XPCServices/QuickLookUIService.xpc/Contents/MacOS/QuickLookUIService", memory: 1, cpu: 1),
+        ProcessReading(pid: 22, parentPID: 1, name: "Safari", path: "\(cryptex)/App/System/Applications/Safari.app/Contents/MacOS/Safari", memory: 1, cpu: 1),
+        ProcessReading(pid: 23, parentPID: 1, name: "WeatherWidget", path: "/System/Applications/Weather.app/Contents/PlugIns/WeatherWidget.appex/Contents/MacOS/WeatherWidget", memory: 1, cpu: 1),
+        ProcessReading(pid: 24, parentPID: 1, name: "Archive Utility", path: "\(services)/Applications/Archive Utility.app/Contents/MacOS/Archive Utility", memory: 1, cpu: 1),
+        // other people's software is never macOS, even when macOS started it or its tools run it
+        ProcessReading(pid: 30, parentPID: 1, name: "bash", path: "/bin/bash", memory: 1, cpu: 1),
+        ProcessReading(pid: 31, parentPID: 11, name: "node", path: "/usr/local/bin/node", memory: 1, cpu: 1)
+    ]
+    let grouped = ProcessGrouper.group(rows)
+    let macOS = grouped.first { $0.isMacOS }
+    #expect(macOS?.name == "macOS")
+    #expect(macOS?.bundlePath == nil)
+    #expect(Set(macOS?.processes.map(\.pid) ?? []) == [10, 11, 12, 13])
+    #expect(grouped.first { $0.name == "Finder" }?.processes.count == 2)
+    #expect(Set(grouped.map(\.name)) == ["macOS", "Finder", "Safari", "Weather", "Archive Utility", "bash", "node"])
+}
+
 @Test func cyclesAndMissingParentsDoNotLoseProcesses() {
     let rows = [ProcessReading(pid: 2, parentPID: 3, name: "a", path: "/a"), ProcessReading(pid: 3, parentPID: 2, name: "b", path: "/b"), ProcessReading(pid: 4, parentPID: 900, name: "c", path: "/c")]
     #expect(ProcessGrouper.group(rows).flatMap(\.processes).count == 3)
 }
 
-@Test func historyExpiresOldDataAndCoalescesMinuteSamples() throws {
+@Test func historyExpiresOldDataAndAveragesEachMinute() throws {
     let now = Date(timeIntervalSince1970: 2_000_000_000)
     var archive = HistoryArchive()
     archive.record(HistoryPoint(date: now.addingTimeInterval(-31 * 86400), cpu: 10, memory: 20), now: now)
     archive.record(HistoryPoint(date: now.addingTimeInterval(-1), cpu: 20, memory: 30), now: now)
     archive.record(HistoryPoint(date: now, cpu: 30, memory: 40), now: now)
     #expect(archive.points.count == 1)
-    #expect(archive.points.last?.cpu == 30)
+    #expect(archive.points.last?.cpu == 25)
+    #expect(archive.points.last?.memory == 35)
     let decoded = try JSONDecoder().decode(HistoryArchive.self, from: JSONEncoder().encode(archive))
     #expect(decoded.points == archive.points)
+}
+
+@Test func aMinuteKeepsTheGPUPeakAndIgnoresMissingSamples() {
+    let start = Date(timeIntervalSince1970: 2_000_000_040)
+    var archive = HistoryArchive()
+    for (second, gpu) in [(0, nil), (10, 5), (20, 90), (30, 10)] as [(Double, Double?)] {
+        #expect(archive.record(HistoryPoint(date: start.addingTimeInterval(second), cpu: 1, memory: 1, gpu: gpu), now: start) == nil)
+    }
+    #expect(archive.points.count == 1)
+    #expect(archive.points.last?.gpu == 35)
+    #expect(archive.points.last?.gpuPeak == 90)
+    // The next minute hands back the finished one.
+    let next = HistoryPoint(date: start.addingTimeInterval(60), cpu: 3, memory: 1)
+    #expect(archive.record(next, now: start.addingTimeInterval(60)) == archive.points.first)
+    #expect(archive.points.last == next)
 }
 
 @Test func projectParserHandlesIPv6DuplicatePortsAndPathsWithSpaces() {
@@ -161,27 +203,26 @@ import Testing
 }
 
 @Test func nettopParsesHeadersQuotedNamesAnd64BitCounters() {
-    let parsed = NettopParser.parse(",bytes_out,bytes_in,\n\"An app, with dots.name.42\",200,5000000000,\nGoogle Chrome H.53,15,72,\ninvalid,nope,2,\n")
-    #expect(parsed?[42]?.received == 5_000_000_000)
-    #expect(parsed?[42]?.sent == 200)
-    #expect(parsed?[53]?.received == 72)
-    #expect(parsed?.count == 2)
-    #expect(NettopParser.parse("nettop: NStatManagerCreate failed") == nil)
-    #expect(NettopParser.parse(",bytes_in,bytes_out,\n")?.isEmpty == true)
+    let samples = NettopParser.parse(",bytes_out,bytes_in,\n\"An app, with dots.name.42\",200,5000000000,\nGoogle Chrome H.53,15,72,\ninvalid,nope,2,\n,bytes_out,bytes_in,\n")
+    #expect(samples.count == 2)
+    #expect(samples.first?[42]?.received == 5_000_000_000)
+    #expect(samples.first?[42]?.sent == 200)
+    #expect(samples.first?[53]?.received == 72)
+    #expect(samples.first?.count == 2)
+    #expect(samples.last?.isEmpty == true)
+    #expect(NettopParser.parse("nettop: NStatManagerCreate failed").isEmpty)
 }
 
-@Test func appNetworkRatesRejectPIDReuseCounterResetAndMissingIntervals() {
-    var tracker = ProcessNetworkTracker()
-    let original = ProcessIdentity(pid: 42, started: 100)
-    let reused = ProcessIdentity(pid: 42, started: 200)
-    #expect(tracker.sample([original: .init(received: 1000, sent: 200)], time: 1)[original]?.download == nil)
-    let next = tracker.sample([original: .init(received: 5000, sent: 800)], time: 3)
-    #expect(next[original]?.download == 2000)
-    #expect(next[original]?.upload == 300)
-    #expect(tracker.sample([original: .init(received: 20, sent: 10)], time: 5)[original]?.download == nil)
-    #expect(tracker.sample([reused: .init(received: 500, sent: 100)], time: 7)[reused]?.download == nil)
-    _ = tracker.sample([:], time: 9)
-    #expect(tracker.sample([reused: .init(received: 900, sent: 200)], time: 11)[reused]?.download == nil)
+@Test func appNetworkRatesCompareTheTwoSamplesOfARun() {
+    let rates = NettopParser.rates(",bytes_in,bytes_out,\nBrowser.42,1000,200,\nReset.43,9000,10,\nClosed.44,7,7,\n,bytes_in,bytes_out,\nBrowser.42,5000,800,\nReset.43,20,30,\nNew.45,600,40,\n", seconds: 2)
+    #expect(rates?[42]?.download == 2000)
+    #expect(rates?[42]?.upload == 300)
+    #expect(rates?[43]?.download == nil)
+    #expect(rates?[43]?.upload == 10)
+    #expect(rates?[44] == nil)
+    // Everything a process without earlier connections received came in during the run.
+    #expect(rates?[45]?.download == 300)
+    #expect(NettopParser.rates(",bytes_in,bytes_out,\nBrowser.42,1000,200,\n", seconds: 2) == nil)
 }
 
 @Test func gpuRatesKeepClientLifetimesSeparate() {
@@ -193,9 +234,18 @@ import Testing
     #expect(tracker.sample([a: 1_200_000_000, b: 10_400_000_000], time: 3)[process] == 30)
     // A disappearing client must not turn the surviving client's delta negative.
     #expect(tracker.sample([a: 1_400_000_000], time: 5)[process] == 10)
+    // One that opened since the last sample started from zero. The numbers only go up, so an unseen lower one is older.
     let c = GPUClientIdentity(process: process, registryID: 3)
-    #expect(tracker.sample([a: 1_600_000_000, c: 8_000_000_000], time: 7)[process] == 10)
-    #expect(tracker.sample([a: 0], time: 9).isEmpty)
+    #expect(tracker.sample([a: 1_600_000_000, c: 100_000_000], time: 7)[process] == 15)
+    #expect(tracker.sample([a: 1_800_000_000, b: 20_000_000_000, c: 100_000_000], time: 9)[process] == 10)
+    #expect(tracker.sample([a: 0], time: 11).isEmpty)
+}
+
+@Test func aNewGPUConnectionDoesNotBlankItsApp() {
+    var tracker = GPUTimeTracker()
+    let process = ProcessIdentity(pid: 42, started: 100)
+    _ = tracker.sample([:], time: 1)
+    #expect(tracker.sample([GPUClientIdentity(process: process, registryID: 9): 500_000_000], time: 3)[process] == 25)
 }
 
 @Test func appTelemetryAggregatesHelpersAndPreservesMissingReadings() {
@@ -311,4 +361,12 @@ import Testing
     #expect(TemperatureUnit.celsius.converted(100, systemUsesFahrenheit: true) == 100)
     #expect(TemperatureUnit.system.converted(100, systemUsesFahrenheit: true) == 212)
     #expect(TemperatureUnit.system.converted(35, systemUsesFahrenheit: false) == 35)
+}
+
+@Test func widgetsOnlyOfferReadingsThatLookDifferent() {
+    #expect(StatusWidget(metric: "Memory").distinctReadings == [.value, .percentage])
+    #expect(StatusWidget(metric: "Memory", style: .vertical).distinctReadings == [.value])
+    #expect(StatusWidget(metric: "Memory", style: .bar, reading: .percentage).distinctReadings == [.percentage])
+    #expect(StatusWidget(metric: "Disk", style: .graph).distinctReadings == [.value, .diskIO])
+    #expect(StatusWidget(metric: "CPU", style: .vertical).distinctReadings == [.value, .temperature])
 }

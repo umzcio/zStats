@@ -44,7 +44,7 @@ struct StatusWidgetDisplay {
             if widget.reading == .traffic || widget.reading == .diskIO {
                 let first = widget.reading == .traffic ? s.upload : s.diskRead
                 let last = widget.reading == .traffic ? s.download : s.diskWrite
-                func rate(_ v: Double?) -> String { widget.showUnits ? Format.rate(v) : Format.bytes(v, decimals: 1).0 }
+                func rate(_ v: Double?) -> String { widget.showUnits ? Format.rate(v) : ByteUnits.storage.format(v, decimals: 1).0 }
                 text = (widget.reading == .traffic ? "↑ " : "R ") + rate(first)
                 second = (widget.reading == .traffic ? "↓ " : "W ") + rate(last)
                 tooltip = metric.rawValue + ": " + text + " · " + second!

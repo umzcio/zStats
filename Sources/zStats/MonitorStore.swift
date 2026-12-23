@@ -122,7 +122,7 @@ enum HistoryRange: String, CaseIterable {
         task = Task { [weak self] in
             while !Task.isCancelled {
                 guard let configuration = self?.preferences else { return }
-                let data = await Task.detached(priority: .utility) { sampler.sample(enabled: configuration.enabledMonitors, sensorMonitoring: configuration.sensorMonitoring) }.value
+                let data = await Task.detached(priority: .utility) { sampler.sample(enabled: configuration.enabledMonitors, sensorMonitoring: configuration.sensorMonitoring, interval: configuration.refreshInterval) }.value
                 guard let self else { return }
                 self.live = data.0; self.liveProjects = data.1; self.archive = data.2
                 if let error = self.storageErrorEpisode.notification(for: data.3) { self.error = error }
@@ -137,7 +137,10 @@ enum HistoryRange: String, CaseIterable {
         let end = live.date
         let start = end.addingTimeInterval(-range.seconds)
         let points = range == .live ? recent : archive.points
-        return HistoryTimeline.summary(points.map { ($0.date, metric.historyValue($0)) }, start: start, end: end)
+        var summary = HistoryTimeline.summary(points.map { ($0.date, metric.historyValue($0)) }, start: start, end: end)
+        // A recorded point is a minute's average, so its peak is kept separately.
+        if metric == .gpu, let peak = HistoryTimeline.summary(points.map { ($0.date, $0.gpuPeak ?? $0.gpu) }, start: start, end: end)?.maximum { summary?.maximum = peak }
+        return summary
     }
 
     func chartHistory(for metric: Metric) -> [Double?] {
@@ -152,7 +155,8 @@ enum HistoryRange: String, CaseIterable {
 
     func apps(for metric: Metric, matching query: String = "") -> [AppReading] {
         let rows = snapshot.apps.filter { app in
-            (preferences.showSystemProcesses || app.processes.contains { $0.uid == getuid() } || referenceMode) && (query.isEmpty || app.name.localizedCaseInsensitiveContains(query))
+            (preferences.showSystemProcesses || !app.isMacOS) && (query.isEmpty || app.name.localizedCaseInsensitiveContains(query)
+                || app.isMacOS && app.processes.contains { $0.name.localizedCaseInsensitiveContains(query) })
         }
         return rows.sorted {
             switch metric { case .cpu: ($0.cpu ?? 0) > ($1.cpu ?? 0); case .disk: ($0.writeRate ?? 0) > ($1.writeRate ?? 0); case .network: ($0.download ?? 0) > ($1.download ?? 0); case .gpu: ($0.gpu ?? 0) > ($1.gpu ?? 0); case .battery: ($0.cpuWatts ?? 0) > ($1.cpuWatts ?? 0); default: ($0.memory ?? 0) > ($1.memory ?? 0) }

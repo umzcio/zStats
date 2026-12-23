@@ -40,6 +40,9 @@ public struct AppReading: Identifiable, Sendable {
     public var name: String
     public var bundlePath: String?
     public var processes: [ProcessReading]
+    /// The row shared by everything macOS runs in the background.
+    public static let macOSID = "macOS"
+    public var isMacOS: Bool { id == Self.macOSID }
     public var memory: Double? { sum(\.memory) }
     public var cpu: Double? { sum(\.cpu) }
     public var readRate: Double? { sum(\.readRate) }
@@ -82,9 +85,11 @@ public struct SystemSnapshot: Sendable {
     public var gpuMemory: Double? = nil
     public var battery: Double? = nil
     public var charging = false
+    /// Until empty, or until full while charging.
     public var batteryMinutes: Double? = nil
     public var batteryHealth: Double? = nil
     public var batteryCycles: Double? = nil
+    /// Power leaving the battery. Negative while it charges.
     public var batteryWatts: Double? = nil
     public var batteryTemperature: Double? = nil
     public var sensors: [SensorReading] = []
@@ -94,7 +99,9 @@ public struct SystemSnapshot: Sendable {
     public var gpuAppsAvailable = false
     public var powerAppsAvailable = false
     public var apps: [AppReading] = []
-    public var uptime = ProcessInfo.processInfo.systemUptime
+    public var uptime = Self.timeSinceStartup
+    /// `systemUptime` stops while the Mac sleeps. This clock doesn't.
+    public static var timeSinceStartup: TimeInterval { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
     public init() {}
 }
 

@@ -83,7 +83,7 @@ struct SettingsView: View {
             }
             SettingsCard("Sampling") {
                 SettingsControlRow("Refresh interval", labelWidth: 150) {
-                    SettingsChoice("Refresh interval", selection: preference(\.refreshInterval), options: [1.0, 2, 5, 10]) { "\(Int($0)) seconds" }
+                    SettingsChoice("Refresh interval", selection: preference(\.refreshInterval), options: [1.0, 2, 5, 10]) { Format.count(Int($0), "second", "seconds") }
                 }
                 SettingsNote("Longer intervals use less energy. History is kept for 30 days.")
             }
@@ -110,7 +110,7 @@ struct SettingsView: View {
             }
             SettingsNote("Choose the monitors shown in the dashboard and menu panel. My Machine and Overview stay available.")
             SettingsNote("Disabling Network, GPU, or Projects also pauses their extra app monitoring.")
-            SettingsNote("Disabling Sensors pauses temperature and fan readings, including CPU and GPU temperature widgets.")
+            SettingsNote("Disabling Sensors pauses temperature and fan readings, including temperature widgets.")
         }
     }
     private var appearance: some View {
@@ -125,8 +125,8 @@ struct SettingsView: View {
                 Toggle("Show decimal figures", isOn: preference(\.preciseNumbers)).toggleStyle(SettingsSwitchStyle())
                 SettingsNote("Applies to the main memory, disk, and network readings.")
                 Divider().opacity(0.35)
-                Toggle("Include system-owned processes", isOn: preference(\.showSystemProcesses)).toggleStyle(SettingsSwitchStyle())
-                SettingsNote("Show system-owned processes alongside your apps.")
+                Toggle("Include macOS background processes", isOn: preference(\.showSystemProcesses)).toggleStyle(SettingsSwitchStyle())
+                SettingsNote("They share one macOS row. Finder and Apple’s other apps have their own.")
             }
         }
     }

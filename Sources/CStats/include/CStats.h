@@ -17,12 +17,15 @@ typedef struct {
     uint64_t net_in, net_out;
     int net_valid;
     char interface[32];
-    double gpu, gpu_memory, battery, battery_minutes, battery_health, battery_cycles, battery_watts, battery_temperature;
+    double gpu, gpu_memory, battery, battery_health, battery_cycles;
+    double battery_watts; // Leaving the battery. Negative while it charges.
+    double battery_temperature;
     int charging;
 } ZSSystem;
 typedef struct {
     char name[32];
     uint64_t received, sent;
+    int in_use;
 } ZSInterface;
 typedef struct {
     uint64_t registry_id, read_bytes, write_bytes;

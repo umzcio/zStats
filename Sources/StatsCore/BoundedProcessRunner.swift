@@ -45,8 +45,13 @@ public struct BoundedProcessRunner: Sendable {
             if readDescriptor >= 0 { Darwin.close(readDescriptor) }
             if writeDescriptor >= 0 { Darwin.close(writeDescriptor) }
         }
+        // Nothing is ever written to the child's input. It stays open because nettop uses a whole core once its input ends.
+        var input = [Int32](repeating: -1, count: 2)
+        guard Darwin.pipe(&input) == 0 else { return .failure(.pipe(errno)) }
+        defer { for descriptor in input { Darwin.close(descriptor) } }
 
-        guard setFlag(FD_CLOEXEC, using: F_SETFD, on: readDescriptor),
+        guard input.allSatisfy({ setFlag(FD_CLOEXEC, using: F_SETFD, on: $0) }),
+              setFlag(FD_CLOEXEC, using: F_SETFD, on: readDescriptor),
               setFlag(FD_CLOEXEC, using: F_SETFD, on: writeDescriptor),
               setFlag(O_NONBLOCK, using: F_SETFL, on: readDescriptor) else {
             return .failure(.fileDescriptor(errno))
@@ -58,7 +63,7 @@ public struct BoundedProcessRunner: Sendable {
         defer { posix_spawn_file_actions_destroy(&actions) }
 
         setupError = posix_spawn_file_actions_adddup2(&actions, writeDescriptor, STDOUT_FILENO)
-        if setupError == 0 { setupError = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) }
+        if setupError == 0 { setupError = posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO) }
         if setupError == 0 { setupError = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) }
         if setupError == 0 { setupError = posix_spawn_file_actions_addclose(&actions, readDescriptor) }
         if setupError == 0 { setupError = posix_spawn_file_actions_addclose(&actions, writeDescriptor) }
@@ -148,7 +153,8 @@ public struct BoundedProcessRunner: Sendable {
             }
 
             var descriptor = pollfd(fd: pipeOpen ? readDescriptor : -1, events: Int16(POLLIN | POLLHUP), revents: 0)
-            let milliseconds = Int32(max(1, min(10, ceil(remaining * 1_000))))
+            // The pipe wakes this up when the child writes or exits. The limit is for a child whose own children hold it open.
+            let milliseconds = Int32(max(1, min(pipeOpen ? 250 : 10, ceil(remaining * 1_000))))
             let pollResult = Darwin.poll(&descriptor, 1, milliseconds)
             if pollResult < 0, errno != EINTR {
                 let code = errno

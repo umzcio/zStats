@@ -114,15 +114,17 @@ struct MenuBarSettingsView: View {
                 SettingsControlRow("Style") {
                     SettingsChoice("Style", selection: field(widget, \.style), options: widget.styles) { $0.rawValue }
                 }
-                if widget.readings.count > 1 {
+                if widget.distinctReadings.count > 1 {
                     SettingsControlRow("Reading") {
-                        SettingsChoice("Reading", selection: field(widget, \.reading), options: widget.readings) { $0.rawValue }
+                        SettingsChoice("Reading", selection: field(widget, \.reading), options: widget.distinctReadings) { $0.rawValue }
                     }
                 }
-                SettingsControlRow("Label") {
-                    SettingsLabelSegments(selection: field(widget, \.label))
+                if widget.style != .icon {
+                    SettingsControlRow("Label") {
+                        SettingsLabelSegments(selection: field(widget, \.label))
+                    }
                 }
-                if widget.label == .short {
+                if widget.style != .icon && widget.label == .short {
                     SettingsControlRow("Custom text") {
                         SettingsTextInput(text: field(widget, \.customLabel))
                     }
@@ -142,7 +144,7 @@ struct MenuBarSettingsView: View {
             if widget.metric == "Disk" { Text("Usage meters show space used. Graphs show disk writes.").font(.caption).foregroundStyle(.secondary) }
             if widget.reading == .temperature {
                 Text(widget.metric == "Battery" ? "Battery sensor temperature. Units follow General settings." : "Average of available \(widget.metric) sensors. Units follow General settings.").font(.caption).foregroundStyle(.secondary)
-                if widget.metric != "Battery" && !store.preferences.sensorMonitoring {
+                if !store.preferences.sensorMonitoring && (widget.metric != "Battery" || store.snapshot.batteryTemperature == nil) {
                     Text("Enable Sensors in Monitors to read temperatures.").font(.caption).foregroundStyle(.secondary)
                 }
             }

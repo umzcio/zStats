@@ -53,7 +53,7 @@ struct MenuDetailCard: View {
         switch metric {
         case .cpu, .gpu: return store.referenceMode ? "Apple M2 Max" : HardwareName.chip
         case .memory: return "of " + Format.memory(s.memoryTotal, decimals: 0)
-        case .disk: return Format.memory(s.diskTotal - s.diskFree) + " used of " + Format.memory(s.diskTotal)
+        case .disk: return Format.storage(s.diskTotal - s.diskFree) + " used of " + Format.storage(s.diskTotal)
         case .network: return "↑ " + Format.rate(s.upload)
         case .battery: return s.charging ? "Connected to power" : s.batteryMinutes.map { Format.duration($0) + " left" } ?? "On battery"
         default: return ""
@@ -77,13 +77,13 @@ struct MenuDetailCard: View {
             stat("Reading", Format.rate(s.diskRead))
             stat("Writing", Format.rate(s.diskWrite))
         case .network:
-            stat("Downloaded This Session", Format.memory(s.received, decimals: 1))
-            stat("Uploaded This Session", Format.memory(s.sent, decimals: 0))
+            stat("Downloaded This Session", Format.storage(s.received, decimals: 1))
+            stat("Uploaded This Session", Format.storage(s.sent, decimals: 1))
         case .gpu:
             stat("GPU Memory in Use", Format.memory(s.gpuMemory))
             stat("Temperature", StatusWidgetRenderer.temperature(s.gpuTemperature, preference: store.preferences.temperatureUnit))
         case .battery:
-            stat("Power Draw", s.batteryWatts.map { Format.number($0, decimals: 1) + " W" } ?? "—")
+            stat(s.batteryPower.label, s.batteryPower.value)
             stat("Maximum Capacity", Format.percent(s.batteryHealth))
             stat("Cycle Count", Format.number(s.batteryCycles))
         default: EmptyView()
@@ -134,7 +134,7 @@ struct MenuDetailCard: View {
             case .network: amount = app.download; value = Format.rate(amount)
             case .gpu: amount = app.gpu; value = Format.percent(amount, decimals: 1)
             case .battery: amount = app.cpuWatts; value = Format.number(amount, decimals: 2) + " W"
-            default: amount = app.memory; value = Format.memory(amount, decimals: (amount ?? 0) >= 1e9 ? 2 : 0)
+            default: amount = app.memory; value = Format.shortMemory(amount)
             }
             guard amount != nil else { return nil }
             return MenuAppRow(id: app.id, name: app.name, path: app.iconPath, amount: amount, value: value, upload: app.upload)
@@ -192,8 +192,8 @@ struct MenuProjectsDetail: View {
     @EnvironmentObject private var store: MonitorStore
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ValueText(value: String(store.projects.count), unit: "projects", size: 30).frame(height: 35, alignment: .leading)
-            Text(Format.memory(store.projects.reduce(0) { $0 + $1.memory }) + " · \(store.projects.reduce(0) { $0 + $1.ports.count }) ports open")
+            ValueText(value: String(store.projects.count), unit: store.projects.count == 1 ? "project" : "projects", size: 30).frame(height: 35, alignment: .leading)
+            Text(Format.memory(store.projects.reduce(0) { $0 + $1.memory }) + " · " + Format.count(store.projects.reduce(0) { $0 + $1.ports.count }, "port open", "ports open"))
                 .font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 3)
             Divider().padding(.top, 12).padding(.bottom, 10)
             Text("Running Now").font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 20, alignment: .top)
@@ -206,7 +206,7 @@ struct MenuProjectsDetail: View {
                             .padding(.horizontal, 6).padding(.vertical, 2).background(Metric.battery.menuColor.opacity(0.14), in: Capsule())
                     }
                     Spacer(minLength: 0)
-                    Text(Format.memory(project.memory, decimals: project.memory >= 1e9 ? 2 : 0)).monospacedDigit().fixedSize()
+                    Text(Format.shortMemory(project.memory)).monospacedDigit().fixedSize()
                 }.font(.system(size: 12)).frame(height: 26)
             }
             if store.projects.count > 6 {

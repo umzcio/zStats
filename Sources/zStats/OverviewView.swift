@@ -61,7 +61,7 @@ struct OverviewCard: View {
         case .cpu: "Now"
         case .memory: "In Use of \(Format.memory(s.memoryTotal, decimals: 0))"
         case .gpu: store.referenceMode ? "Apple M2 Max" : "GPU utilization"
-        case .disk: "Free of \(Format.memory(s.diskTotal))"
+        case .disk: "Free of \(Format.storage(s.diskTotal))"
         case .network: "Downloading"
         case .battery: s.battery == nil ? "No battery detected" : s.charging ? "Connected to Power" : "On Battery"
         default: ""
@@ -81,13 +81,13 @@ struct OverviewCard: View {
             MiniStat(label: "Average", value: average(.gpu)); MiniStat(label: "Peak", value: Format.percent(store.historySummary(for: .gpu)?.maximum))
         case .disk:
             MiniStat(label: "Reading", value: Format.rate(s.diskRead)); MiniStat(label: "Writing", value: Format.rate(s.diskWrite))
-            MiniStat(label: "Used", value: Format.memory(s.diskTotal - s.diskFree, decimals: 1))
+            MiniStat(label: "Used", value: Format.storage(s.diskTotal - s.diskFree, decimals: 1))
         case .network:
-            MiniStat(label: "Uploading", value: Format.rate(s.upload)); MiniStat(label: "This Session", value: Format.memory(s.received, decimals: 1))
+            MiniStat(label: "Uploading", value: Format.rate(s.upload)); MiniStat(label: "This Session", value: Format.storage(s.received, decimals: 1))
             MiniStat(label: "Interface", value: s.interface)
         case .battery:
-            MiniStat(label: "Remaining", value: Format.duration(s.batteryMinutes))
-            MiniStat(label: "Power Draw", value: s.batteryWatts.map { Format.number($0, decimals: 1) + " W" } ?? "—")
+            MiniStat(label: s.batteryTime.label, value: s.batteryTime.value)
+            MiniStat(label: s.batteryPower.label, value: s.batteryPower.value)
             MiniStat(label: "Health", value: Format.percent(s.batteryHealth))
         default: EmptyView()
         }
@@ -102,7 +102,7 @@ struct PressureBadge: View {
     private var label: String { pressure >= 4 ? "High" : pressure >= 2 ? "Elevated" : "Normal" }
     private var color: Color { pressure >= 4 ? .red : pressure >= 2 ? .orange : Metric.battery.color }
     var body: some View {
-        Text("✓ \(label)").font(.system(size: 9, weight: .medium)).foregroundStyle(color).padding(.horizontal, 7).padding(.vertical, 4).background(color.opacity(0.12), in: Capsule())
+        Text(pressure >= 2 ? label : "✓ \(label)").font(.system(size: 9, weight: .medium)).foregroundStyle(color).padding(.horizontal, 7).padding(.vertical, 4).background(color.opacity(0.12), in: Capsule())
     }
 }
 
@@ -121,7 +121,7 @@ struct BreakdownCard: View {
                   let cached = s.memoryCached, let used = s.memoryUsed else { return [] }
             return [("App", app), ("Wired", wired), ("Compressed", compressed), ("Cached", cached), ("Free", max(0, s.memoryTotal - used - cached))]
         case .apps:
-            let apps = s.apps.sorted { ($0.memory ?? 0) > ($1.memory ?? 0) }
+            let apps = store.apps(for: .memory)
             return apps.prefix(4).map { ($0.name, $0.memory ?? 0) } + [("Other", apps.dropFirst(4).reduce(0) { $0 + ($1.memory ?? 0) })]
         case .power:
             guard s.powerAppsAvailable else { return [] }
@@ -156,7 +156,7 @@ struct BreakdownCard: View {
     private var center: String {
         switch kind {
         case .types: Format.percent(s.memoryUsed.flatMap { s.memoryTotal > 0 ? $0 / s.memoryTotal * 100 : nil })
-        case .apps: Format.memory(s.apps.reduce(0) { $0 + ($1.memory ?? 0) })
+        case .apps: Format.memory(store.apps(for: .memory).reduce(0) { $0 + ($1.memory ?? 0) })
         case .power: s.powerAppsAvailable ? Format.number(rows.reduce(0) { $0 + $1.1 }, decimals: 2) + " W" : "—"
         }
     }

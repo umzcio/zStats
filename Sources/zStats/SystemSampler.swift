@@ -6,6 +6,13 @@ final class SystemSampler: @unchecked Sendable {
     // Owned exclusively by the store's sampling task.
     private var previousProcesses: [ProcessIdentity: ZSProcess] = [:]
     private var previousTime: TimeInterval?
+    private var previousDate = Date.distantFuture
+    /// Counters start at zero with their process, so one that started since the last sample still has a baseline.
+    private static let newProcess: ZSProcess = {
+        var process = ZSProcess()
+        process.cpu_valid = 1; process.io_valid = 1; process.energy_valid = 1
+        return process
+    }()
     private var systemCounterTracker = SystemCounterTracker()
     private var networkTracker = NetworkTracker()
     private var diskTracker = DiskTracker()
@@ -14,7 +21,6 @@ final class SystemSampler: @unchecked Sendable {
     private let appNames = AppNameResolver()
     private let processRunner = BoundedProcessRunner(maxOutputBytes: 4 * 1024 * 1024)
     private var lastProjectDiscovery = -Double.infinity
-    private var lastHistorySave = -Double.infinity
     private var projects: [ProjectReading] = []
     private let historyPersistence: HistoryPersistence
 
@@ -23,7 +29,7 @@ final class SystemSampler: @unchecked Sendable {
         historyPersistence = HistoryPersistence(url: url)
     }
 
-    func sample(enabled: Set<String> = Set(MonitorPreferences.monitorOrder), sensorMonitoring: Bool = true) -> (SystemSnapshot, [ProjectReading], HistoryArchive, String?) {
+    func sample(enabled: Set<String> = Set(MonitorPreferences.monitorOrder), sensorMonitoring: Bool = true, interval: Double = 2) -> (SystemSnapshot, [ProjectReading], HistoryArchive, String?) {
         let time = ProcessInfo.processInfo.systemUptime
         let elapsed = previousTime.map { time - $0 } ?? 0
         var raw = ZSSystem(); zs_system(&raw)
@@ -57,18 +63,19 @@ final class SystemSampler: @unchecked Sendable {
         var networkPointer: UnsafeMutablePointer<ZSInterface>?
         let networkCount = zs_network(&networkPointer)
         var counters: [String: NetworkCounters] = [:]
+        var portsInUse: [String] = []
         if let networkPointer {
             for index in 0..<Int(networkCount) {
                 let row = networkPointer[index]
                 counters[cString(row.name)] = .init(received: row.received, sent: row.sent)
+                if row.in_use != 0 { portsInUse.append(cString(row.name)) }
             }
             zs_free(networkPointer)
         }
         let network = networkTracker.sample(counters, time: time)
         result.download = network.download; result.upload = network.upload
         result.received = network.received; result.sent = network.sent
-        result.interface = counters.keys.sorted().joined(separator: ", ")
-        if result.interface.isEmpty { result.interface = "—" }
+        if !portsInUse.isEmpty { result.interface = portsInUse.sorted().joined(separator: ", ") }
         var diskPointer: UnsafeMutablePointer<ZSDisk>?
         let diskCount = zs_disks(&diskPointer)
         var diskSamples: [DiskDeviceSample]?
@@ -87,10 +94,11 @@ final class SystemSampler: @unchecked Sendable {
         result.diskRead = disk.read; result.diskWrite = disk.write
         result.gpu = finite(raw.gpu); result.gpuMemory = finite(raw.gpu_memory)
         result.battery = finite(raw.battery); result.charging = raw.charging != 0
-        result.batteryMinutes = finite(raw.battery_minutes); result.batteryHealth = finite(raw.battery_health)
+        result.batteryMinutes = PowerSource.battery().flatMap(PowerSource.minutes); result.batteryHealth = finite(raw.battery_health)
         result.batteryCycles = finite(raw.battery_cycles); result.batteryWatts = finite(raw.battery_watts)
-        result.batteryTemperature = finite(raw.battery_temperature)
         if sensorMonitoring { result.sensors = sensors.sample() } else { sensors.reset() }
+        // macOS 27 stopped publishing the battery's temperature, which leaves the sensors inside it.
+        result.batteryTemperature = finite(raw.battery_temperature) ?? SensorReading.average(result.sensors, group: .battery)
         var pointer: UnsafeMutablePointer<ZSProcess>?
         let count = zs_processes(&pointer)
         var processRows: [ProcessReading] = []
@@ -99,7 +107,7 @@ final class SystemSampler: @unchecked Sendable {
             for index in 0..<Int(count) {
                 let p = pointer[index]
                 let identity = ProcessIdentity(pid: p.pid, started: p.started)
-                let old = previousProcesses[identity]
+                let old = previousProcesses[identity] ?? (Double(p.started) / 1e6 > previousDate.timeIntervalSince1970 ? Self.newProcess : nil)
                 let cpu = p.cpu_valid != 0 ? CounterRate.rate(current: p.cpu_ns, previous: old.flatMap { $0.cpu_valid != 0 ? $0.cpu_ns : nil }, seconds: elapsed).map { $0 / 1e9 * 100 } : nil
                 let read = p.io_valid != 0 ? CounterRate.rate(current: p.read_bytes, previous: old.flatMap { $0.io_valid != 0 ? $0.read_bytes : nil }, seconds: elapsed) : nil
                 let write = p.io_valid != 0 ? CounterRate.rate(current: p.write_bytes, previous: old.flatMap { $0.io_valid != 0 ? $0.write_bytes : nil }, seconds: elapsed) : nil
@@ -109,7 +117,7 @@ final class SystemSampler: @unchecked Sendable {
             }
             zs_free(pointer)
         }
-        let attributed = telemetry.sample(&processRows, networkEnabled: enabled.contains("Network"), gpuEnabled: enabled.contains("GPU"))
+        let attributed = telemetry.sample(&processRows, interval: interval, networkEnabled: enabled.contains("Network"), gpuEnabled: enabled.contains("GPU"))
         result.networkAppsAvailable = attributed.network; result.gpuAppsAvailable = attributed.gpu
         result.powerAppsAvailable = processRows.contains { $0.cpuWatts != nil }
         result.apps = ProcessGrouper.group(processRows).map { app in
@@ -124,9 +132,8 @@ final class SystemSampler: @unchecked Sendable {
                 return p.processes.isEmpty ? nil : p
             }
         }
-        historyPersistence.record(HistoryPoint(result))
-        if time - lastHistorySave >= 60 { historyPersistence.save(); lastHistorySave = time }
-        previousProcesses = next; previousTime = time
+        if historyPersistence.record(HistoryPoint(result)) { historyPersistence.save() }
+        previousProcesses = next; previousTime = time; previousDate = result.date
         return (result, projects, historyPersistence.archive, historyPersistence.errorMessage)
     }
 
@@ -141,7 +148,8 @@ final class SystemSampler: @unchecked Sendable {
         let byPID = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         var groups: [String: ProjectReading] = [:]
         for var project in discovered {
-            guard let process = byPID[project.pid], process.uid == getuid() else { continue }
+            // Every Claude Code session listens on a port too, but stopping one would end your conversation.
+            guard let process = byPID[project.pid], process.uid == getuid(), ProcessGrouper.versionedTool(process.path) == nil else { continue }
             var path = [CChar](repeating: 0, count: 4096)
             if zs_process_cwd(project.pid, &path, Int32(path.count)) != 0 { project.directory = String(cString: path) }
             let isRuntime = ProjectParser.isDevelopmentRuntime(process.name)

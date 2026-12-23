@@ -4,11 +4,13 @@
 #include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <net/if_dl.h>
 #include <net/route.h>
 #include <IOKit/IOKitLib.h>
+#include <IOKit/storage/IOStorageProtocolCharacteristics.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +70,9 @@ static void zs_launch_path(pid_t pid, char *path, size_t capacity) {
 
 int zs_processes(ZSProcess **output) {
     *output = NULL;
+    // Apple Silicon counts a process's CPU time in timer ticks, which are longer than nanoseconds.
+    mach_timebase_info_data_t tick;
+    mach_timebase_info(&tick);
     int bytes = proc_listallpids(NULL, 0);
     if (bytes <= 0) return 0;
     int capacity = bytes + 512;
@@ -89,9 +94,13 @@ int zs_processes(ZSProcess **output) {
         strlcpy(r->name, b.pbi_name[0] ? b.pbi_name : b.pbi_comm, sizeof(r->name));
         proc_pidpath(pids[i], r->path, sizeof(r->path));
         if (!r->path[0] || strstr(r->path, ".code_sign_clone/")) zs_launch_path(pids[i], r->path, sizeof(r->path));
+        // The kernel keeps only the first 31 letters of a name. The file still has all of them.
+        const char *file = strrchr(r->path, '/');
+        size_t kept = strlen(r->name);
+        if (file && kept == sizeof(b.pbi_name) - 1 && strncmp(file + 1, r->name, kept) == 0) strlcpy(r->name, file + 1, sizeof(r->name));
         struct proc_taskinfo task = {0};
         if (proc_pidinfo(pids[i], PROC_PIDTASKINFO, 0, &task, sizeof(task)) == sizeof(task)) {
-            r->cpu_ns = task.pti_total_user + task.pti_total_system; r->cpu_valid = 1;
+            r->cpu_ns = (task.pti_total_user + task.pti_total_system) * tick.numer / tick.denom; r->cpu_valid = 1;
             r->memory = task.pti_resident_size; r->memory_valid = 1;
         }
         struct rusage_info_v6 usage = {0};
@@ -129,6 +138,12 @@ static CFDictionaryRef properties(io_registry_entry_t entry) {
     IORegistryEntryCreateCFProperties(entry, &result, kCFAllocatorDefault, 0);
     return result;
 }
+/// A Mac has network ports that nothing is plugged into, such as one for every Thunderbolt socket. The ones in use have an address.
+static int zs_has_address(const struct ifaddrs *addresses, const char *name) {
+    for (const struct ifaddrs *a = addresses; a; a = a->ifa_next)
+        if (a->ifa_addr && (a->ifa_addr->sa_family == AF_INET || a->ifa_addr->sa_family == AF_INET6) && strcmp(a->ifa_name, name) == 0) return 1;
+    return 0;
+}
 int zs_network(ZSInterface **output) {
     *output = NULL;
     int mib[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
@@ -139,6 +154,8 @@ int zs_network(ZSInterface **output) {
     if (sysctl(mib, 6, buffer, &length, NULL, 0) != 0) { free(buffer); return 0; }
     ZSInterface *rows = calloc(128, sizeof(ZSInterface));
     if (!rows) { free(buffer); return 0; }
+    struct ifaddrs *addresses = NULL;
+    if (getifaddrs(&addresses) != 0) addresses = NULL;
     int count = 0;
     for (char *cursor = buffer; cursor + sizeof(struct if_msghdr) <= buffer + length;) {
         struct if_msghdr *header = (struct if_msghdr *)cursor;
@@ -148,12 +165,23 @@ int zs_network(ZSInterface **output) {
             char name[IFNAMSIZ] = {0};
             if (if_indextoname(info->ifm_index, name) && strncmp(name, "en", 2) == 0 && (info->ifm_flags & IFF_UP) && !(info->ifm_flags & IFF_LOOPBACK)) {
                 strlcpy(rows[count].name, name, sizeof(rows[count].name));
+                rows[count].in_use = zs_has_address(addresses, name);
                 rows[count].received = info->ifm_data.ifi_ibytes; rows[count].sent = info->ifm_data.ifi_obytes; count++;
             }
         }
         cursor += header->ifm_msglen;
     }
+    if (addresses) freeifaddrs(addresses);
     free(buffer); *output = rows; return count;
+}
+/// Writing to a disk image also writes to the disk its file is on, so counting both would count everything twice.
+static int zs_is_disk_image(io_registry_entry_t driver) {
+    CFTypeRef found = IORegistryEntrySearchCFProperty(driver, kIOServicePlane, CFSTR(kIOPropertyProtocolCharacteristicsKey),
+                                                      kCFAllocatorDefault, kIORegistryIterateRecursively | kIORegistryIterateParents);
+    CFTypeRef connection = found && CFGetTypeID(found) == CFDictionaryGetTypeID() ? CFDictionaryGetValue(found, CFSTR(kIOPropertyPhysicalInterconnectTypeKey)) : NULL;
+    int image = connection && CFEqual(connection, CFSTR(kIOPropertyPhysicalInterconnectTypeVirtual));
+    if (found) CFRelease(found);
+    return image;
 }
 int zs_disks(ZSDisk **output) {
     *output = NULL;
@@ -166,7 +194,7 @@ int zs_disks(ZSDisk **output) {
     io_object_t entry;
     while ((entry = IOIteratorNext(iterator))) {
         uint64_t registry_id = 0;
-        if (IORegistryEntryGetRegistryEntryID(entry, &registry_id) != KERN_SUCCESS) {
+        if (IORegistryEntryGetRegistryEntryID(entry, &registry_id) != KERN_SUCCESS || zs_is_disk_image(entry)) {
             IOObjectRelease(entry);
             continue;
         }
@@ -205,7 +233,7 @@ int zs_disks(ZSDisk **output) {
 }
 void zs_system(ZSSystem *r) {
     memset(r, 0, sizeof(*r));
-    r->gpu = r->gpu_memory = r->battery = r->battery_minutes = r->battery_health = r->battery_cycles = r->battery_watts = r->battery_temperature = NAN;
+    r->gpu = r->gpu_memory = r->battery = r->battery_health = r->battery_cycles = r->battery_watts = r->battery_temperature = NAN;
     host_cpu_load_info_data_t cpu;
     mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
     mach_port_t host = mach_host_self();
@@ -261,15 +289,18 @@ void zs_system(ZSSystem *r) {
         CFDictionaryRef props = properties(battery);
         double current = number(props, CFSTR("CurrentCapacity")), maximum = number(props, CFSTR("MaxCapacity"));
         if (isfinite(current) && maximum > 0) r->battery = fmin(100, current / maximum * 100);
+        // macOS 27 moved the capacities into a dictionary of their own.
+        CFTypeRef nested = props ? CFDictionaryGetValue(props, CFSTR("BatteryData")) : NULL;
+        CFDictionaryRef details = nested && CFGetTypeID(nested) == CFDictionaryGetTypeID() ? nested : NULL;
         double rawMax = number(props, CFSTR("AppleRawMaxCapacity")), design = number(props, CFSTR("DesignCapacity"));
+        if (!isfinite(rawMax)) rawMax = number(details, CFSTR("AppleRawMaxCapacity"));
+        if (!isfinite(design)) design = number(details, CFSTR("DesignCapacity"));
         if (!isfinite(rawMax)) rawMax = maximum;
         if (design > 0 && rawMax > 100) r->battery_health = fmin(100, rawMax / design * 100);
         r->battery_cycles = number(props, CFSTR("CycleCount"));
-        double minutes = number(props, CFSTR("TimeRemaining"));
-        if (minutes >= 0 && minutes < 65535) r->battery_minutes = minutes;
         double amps = number(props, CFSTR("Amperage")), volts = number(props, CFSTR("Voltage"));
         if (isfinite(amps) && amps > 2147483647.0) amps -= 4294967296.0;
-        if (isfinite(amps) && isfinite(volts)) r->battery_watts = fabs(amps * volts / 1000000.0);
+        if (isfinite(amps) && isfinite(volts)) r->battery_watts = -amps * volts / 1000000.0;
         double temperature = number(props, CFSTR("Temperature"));
         if (temperature > 0 && temperature < 10000) r->battery_temperature = temperature / 100.0;
         if (props) { r->charging = CFDictionaryGetValue(props, CFSTR("ExternalConnected")) == kCFBooleanTrue; CFRelease(props); }

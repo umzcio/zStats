@@ -251,3 +251,92 @@ private func recoveryFiles(beside url: URL) throws -> [URL] {
         #expect(try recoveryFiles(beside: url).isEmpty)
     }
 }
+
+private func journal(beside url: URL) -> URL { url.deletingPathExtension().appendingPathExtension("journal") }
+private func minutes(_ range: Range<Int>) -> [HistoryPoint] { range.map { point(at: 2_000_000_000 + Double($0) * 60, cpu: Double($0)) } }
+
+@Test func laterSavesOnlyAddTheNewMinutes() throws {
+    try withHistoryFixture { url in
+        let history = persistence(at: url)
+        let samples = minutes(0..<5)
+        history.record(samples[0]); history.record(samples[1])
+        #expect(history.save())
+        let archived = try Data(contentsOf: url)
+
+        history.record(samples[2]); history.record(samples[3])
+        #expect(history.save())
+        history.record(samples[4])
+        #expect(history.save())
+        #expect(try Data(contentsOf: url) == archived)
+        #expect(try Data(contentsOf: journal(beside: url)).count < 1_000)
+
+        // The minute still running when zStats quits is the only one missing after a relaunch.
+        let relaunched = persistence(at: url)
+        #expect(relaunched.archive.points == Array(samples[..<4]))
+        #expect(relaunched.save())
+        #expect(!FileManager.default.fileExists(atPath: journal(beside: url).path))
+        #expect(persistence(at: url).archive.points == Array(samples[..<4]))
+    }
+}
+
+@Test func theWholeHistoryIsRewrittenOnceADay() throws {
+    try withHistoryFixture { url in
+        var clock = Date(timeIntervalSince1970: 2_000_000_000)
+        let history = HistoryPersistence(url: url, now: { clock })
+        func sample(after seconds: Double) { clock += seconds; history.record(HistoryPoint(date: clock, cpu: 1, memory: 1)) }
+        sample(after: 0); sample(after: 60)
+        #expect(history.save())
+        let first = try Data(contentsOf: url)
+        sample(after: 86_000)
+        #expect(history.save())
+        #expect(try Data(contentsOf: url) == first)
+        sample(after: 400)
+        #expect(history.save())
+        #expect(try JSONDecoder().decode(HistoryArchive.self, from: Data(contentsOf: url)).points.count == 4)
+        #expect(!FileManager.default.fileExists(atPath: journal(beside: url).path))
+    }
+}
+
+@Test func aLineCutOffByACrashOnlyLosesThatMinute() throws {
+    try withHistoryFixture { url in
+        let samples = minutes(0..<3)
+        try JSONEncoder().encode(archive(containing: [samples[0]])).write(to: url)
+        let line = try JSONEncoder().encode(samples[1])
+        try (line + Data("\n".utf8) + JSONEncoder().encode(samples[2]).prefix(20)).write(to: journal(beside: url))
+        let history = persistence(at: url)
+        #expect(history.archive.points == Array(samples[..<2]))
+        #expect(history.errorMessage == nil)
+    }
+}
+
+@Test func theJournalSurvivesADamagedArchive() throws {
+    try withHistoryFixture { url in
+        let samples = minutes(0..<2)
+        try Data("not json".utf8).write(to: url)
+        try (JSONEncoder().encode(samples[0]) + Data("\n".utf8)).write(to: journal(beside: url))
+        let history = persistence(at: url)
+        history.record(samples[1])
+        #expect(history.save())
+        #expect(persistence(at: url).archive.points == samples)
+        #expect(try recoveryFiles(beside: url).count == 1)
+    }
+}
+
+@Test func minutesThatCouldNotBeAddedAreTriedAgain() throws {
+    try withHistoryFixture { url in
+        var files = HistoryFileOperations.live, failing = false
+        let append = files.append
+        files.append = { data, url in if failing { throw FixtureError.injected }; try append(data, url) }
+        let history = persistence(at: url, files: files)
+        let samples = minutes(0..<4)
+        history.record(samples[0]); #expect(history.save())
+        failing = true
+        history.record(samples[1]); history.record(samples[2])
+        #expect(!history.save())
+        #expect(history.errorMessage != nil)
+        failing = false
+        history.record(samples[3]); #expect(history.save())
+        #expect(history.errorMessage == nil)
+        #expect(persistence(at: url).archive.points == Array(samples[..<3]))
+    }
+}

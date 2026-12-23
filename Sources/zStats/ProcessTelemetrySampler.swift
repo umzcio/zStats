@@ -3,39 +3,50 @@ import IOKit
 import StatsCore
 import CStats
 
+/// One run of nettop, started at a refresh and read at the next.
+private final class NetworkRun: @unchecked Sendable {
+    let interval: Double
+    private let seconds: Int // nettop takes whole seconds only.
+    private let finished = DispatchGroup()
+    private var result: BoundedProcessResult? // Written before `finished`, read after it.
+
+    init(interval: Double) {
+        self.interval = interval
+        seconds = max(1, Int(interval))
+        DispatchQueue.global(qos: .utility).async(group: finished) { [self] in
+            result = BoundedProcessRunner(maxOutputBytes: 4 * 1024 * 1024).run(
+                executable: "/usr/bin/nettop",
+                arguments: ["-P", "-L", "2", "-s", String(seconds), "-n", "-x", "-t", "external", "-J", "bytes_in,bytes_out"],
+                timeout: interval + 2
+            )
+        }
+    }
+
+    func rates() -> [Int32: ProcessNetworkRates]? {
+        finished.wait()
+        guard case .success(let data) = result else { return nil }
+        return NettopParser.rates(String(decoding: data, as: UTF8.self), seconds: Double(seconds))
+    }
+}
+
 /// Called only by SystemSampler's serial sampling task.
 final class ProcessTelemetrySampler {
-    private var network = ProcessNetworkTracker()
+    private var network: NetworkRun?
     private var gpu = GPUTimeTracker()
-    private var networkWarmed = false
     private var gpuWarmed = false
-    private let processRunner = BoundedProcessRunner(maxOutputBytes: 4 * 1024 * 1024)
 
-    func sample(_ processes: inout [ProcessReading], networkEnabled: Bool = true, gpuEnabled: Bool = true) -> (network: Bool, gpu: Bool) {
+    func sample(_ processes: inout [ProcessReading], interval: Double, networkEnabled: Bool = true, gpuEnabled: Bool = true) -> (network: Bool, gpu: Bool) {
         let identities = Dictionary(processes.map { ($0.pid, $0.identity) }, uniquingKeysWith: { a, _ in a })
-        var networkAvailable = false
-        if networkEnabled, let counters = networkCounters() {
-            var identified: [ProcessIdentity: NetworkCounters] = [:]
-            for (pid, counter) in counters {
-                guard let identity = identities[pid], identity.started > 0, zs_process_start(pid) == identity.started else { continue }
-                identified[identity] = counter
-            }
-            let rates = network.sample(identified, time: ProcessInfo.processInfo.systemUptime)
-            networkAvailable = networkWarmed
+        // A run left over from another refresh interval could take a while to finish, so skip it.
+        let traffic = networkEnabled && network?.interval == interval ? network?.rates() : nil
+        network = networkEnabled ? NetworkRun(interval: interval) : nil
+        if let traffic {
             for index in processes.indices {
-                let identity = processes[index].identity
-                if identified[identity] == nil {
-                    // No external sockets in a successful process-only snapshot.
-                    processes[index].download = networkWarmed ? 0 : nil
-                    processes[index].upload = networkWarmed ? 0 : nil
-                } else {
-                    processes[index].download = rates[identity]?.download
-                    processes[index].upload = rates[identity]?.upload
-                }
+                // nettop lists the processes with external connections. The others have no traffic.
+                let rates = traffic[processes[index].pid] ?? .init(download: 0, upload: 0)
+                processes[index].download = rates.download
+                processes[index].upload = rates.upload
             }
-            networkWarmed = true
-        } else {
-            network = ProcessNetworkTracker(); networkWarmed = false
         }
         var gpuAvailable = false
         if gpuEnabled, let counters = gpuCounters(identities: identities) {
@@ -50,17 +61,7 @@ final class ProcessTelemetrySampler {
         } else {
             gpu = GPUTimeTracker(); gpuWarmed = false
         }
-        return (networkAvailable, gpuAvailable)
-    }
-
-    private func networkCounters() -> [Int32: NetworkCounters]? {
-        let result = processRunner.run(
-            executable: "/usr/bin/nettop",
-            arguments: ["-P", "-L", "1", "-n", "-x", "-t", "external", "-J", "bytes_in,bytes_out"],
-            timeout: 2
-        )
-        guard case .success(let data) = result else { return nil }
-        return NettopParser.parse(String(decoding: data, as: UTF8.self))
+        return (traffic != nil, gpuAvailable)
     }
 
     private func gpuCounters(identities: [Int32: ProcessIdentity]) -> [GPUClientIdentity: UInt64]? {
@@ -78,9 +79,9 @@ final class ProcessTelemetrySampler {
                 defer { IOObjectRelease(client) }
                 guard IOObjectConformsTo(client, "AGXDeviceUserClient") != 0 else { continue }
                 guard let usage = IORegistryEntryCreateCFProperty(client, "AppUsage" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [[String: Any]] else { continue }
+                // Empty until the client first uses the GPU. That still counts as zero, or its first use would have no baseline.
                 let values = usage.compactMap { ($0["accumulatedGPUTime"] as? NSNumber)?.uint64Value }
-                guard !values.isEmpty else { continue }
-                supported = true
+                if !values.isEmpty { supported = true }
                 guard let creator = IORegistryEntryCreateCFProperty(client, "IOUserClientCreator" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String,
                       let first = creator.split(separator: ",").first,
                       let pid = first.split(separator: " ").last.flatMap({ Int32($0) }),

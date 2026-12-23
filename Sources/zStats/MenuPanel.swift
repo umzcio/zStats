@@ -93,17 +93,17 @@ struct MenuPanel: View {
     }
 
     private var topApps: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let apps = store.apps(for: .cpu).prefix(3)
+        // An app can use several cores, so the busiest one sets the scale, as in the other lists.
+        let maximum = max(1e-9, apps.first?.cpu ?? 1)
+        return VStack(alignment: .leading, spacing: 10) {
             Text("Busiest Right Now").font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 15)
-            ForEach(store.apps(for: .cpu).prefix(3)) { app in
+            ForEach(apps) { app in
                 HStack(spacing: 9) {
                     AppIcon(path: app.iconPath, size: 16)
                     Text(app.name).lineLimit(1)
                     Spacer(minLength: 0)
-                    Capsule().fill(Metric.cpu.menuColor.opacity(0.12)).frame(width: 56, height: 4)
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(Metric.cpu.menuColor).frame(width: 56 * min(1, max(0, app.cpu ?? 0) / 50), height: 4)
-                        }
+                    MenuMeter(fraction: (app.cpu ?? 0) / maximum, color: Metric.cpu.menuColor).frame(width: 56, height: 4)
                     Text(Format.percent(app.cpu, decimals: 1)).monospacedDigit().frame(width: 56, alignment: .trailing)
                 }.font(.system(size: 12)).frame(height: 18)
             }

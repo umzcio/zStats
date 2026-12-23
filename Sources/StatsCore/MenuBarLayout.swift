@@ -37,6 +37,10 @@ public struct StatusWidget: Codable, Equatable, Identifiable, Sendable {
         default: return [.value]
         }
     }
+    /// Only text can show either an amount or a percentage. Gauges, bars and graphs look the same for both.
+    public var distinctReadings: [WidgetReading] {
+        style == .figure || style == .stacked ? readings : readings.filter { $0 != (reading == .percentage ? .value : .percentage) }
+    }
     public var styles: [StatusItemStyle] {
         if reading == .traffic || reading == .diskIO { return [.figure, .stacked] }
         if reading == .temperature { return [.figure, .stacked] }

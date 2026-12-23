@@ -79,5 +79,12 @@ import Testing
 @Test func liveSamplesKeepRealGaps() {
     let start = Date(timeIntervalSince1970: 1_000)
     let points: [(Date, Double?)] = [(start, 1), (start.addingTimeInterval(2), 2), (start.addingTimeInterval(60), 3)]
-    #expect(HistoryTimeline.recent(points, count: 56, interval: 2) == [1, 2, nil, 3])
+    #expect(HistoryTimeline.recent(points, count: 4, interval: 2) == [1, 2, nil, 3])
+}
+
+@Test func liveSamplesKeepTheirPlaceJustAfterLaunch() {
+    // A chart of the last 12 seconds, 4 seconds after launch: the first two thirds of it are empty.
+    let start = Date(timeIntervalSince1970: 1_000)
+    let points: [(Date, Double?)] = [(start, 1), (start.addingTimeInterval(2), 2)]
+    #expect(HistoryTimeline.recent(points, count: 6, interval: 2) == [nil, nil, nil, nil, 1, 2])
 }
