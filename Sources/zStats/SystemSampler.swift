@@ -104,7 +104,7 @@ final class SystemSampler: @unchecked Sendable {
                 let read = p.io_valid != 0 ? CounterRate.rate(current: p.read_bytes, previous: old.flatMap { $0.io_valid != 0 ? $0.read_bytes : nil }, seconds: elapsed) : nil
                 let write = p.io_valid != 0 ? CounterRate.rate(current: p.write_bytes, previous: old.flatMap { $0.io_valid != 0 ? $0.write_bytes : nil }, seconds: elapsed) : nil
                 let watts = p.energy_valid != 0 ? CounterRate.rate(current: p.energy_nj, previous: old.flatMap { $0.energy_valid != 0 ? $0.energy_nj : nil }, seconds: elapsed).map { $0 / 1e9 } : nil
-                processRows.append(.init(pid: p.pid, parentPID: p.parent, name: cString(p.name), path: cString(p.path), memory: p.memory_valid != 0 ? Double(p.memory) : nil, cpu: cpu, readRate: read, writeRate: write, cpuWatts: watts, started: p.started, uid: p.uid))
+                processRows.append(.init(pid: p.pid, parentPID: p.parent, responsiblePID: p.responsible, name: cString(p.name), path: cString(p.path), memory: p.memory_valid != 0 ? Double(p.memory) : nil, cpu: cpu, readRate: read, writeRate: write, cpuWatts: watts, started: p.started, uid: p.uid))
                 next[identity] = p
             }
             zs_free(pointer)

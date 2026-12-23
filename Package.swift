@@ -10,7 +10,7 @@ let package = Package(
         .target(name: "StatsCore"),
         .target(name: "CStats", publicHeadersPath: "include", linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("CoreFoundation")]),
         .executableTarget(name: "zStats", dependencies: ["StatsCore", "CStats", .product(name: "Sparkle", package: "Sparkle")], linkerSettings: [.linkedFramework("AppKit"), .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
-        .testTarget(name: "StatsCoreTests", dependencies: ["StatsCore"])
+        .testTarget(name: "StatsCoreTests", dependencies: ["StatsCore", "CStats"])
     ],
     swiftLanguageModes: [.v5]
 )

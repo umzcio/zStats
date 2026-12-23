@@ -8,14 +8,14 @@ public enum ProcessGrouper {
 
     private static let toolNames = ["claude": "Claude Code"]
 
-    /// Self-updating CLIs such as Claude Code install as `<tool>/versions/2.1.302`, so the executable name is a
-    /// version number. Key on the tool directory so every installed version shares one row.
+    /// Self-updating CLIs such as Claude Code keep their versions side by side, as `<tool>/versions/2.1.302` or
+    /// `<tool>/versions/bundles/2.1.357@72a7498efce8/<tool>.app`. Key on the tool directory so they all share one row.
     public static func versionedTool(_ path: String) -> (key: String, name: String)? {
-        let parts = path.split(separator: "/")
-        guard parts.count >= 3, parts[parts.count - 2] == "versions",
-              parts[parts.count - 1].range(of: "^[0-9]+(\\.[0-9]+)+$", options: .regularExpression) != nil else { return nil }
-        let tool = String(parts[parts.count - 3])
-        return ("tool:/" + parts.dropLast(2).joined(separator: "/"), toolNames[tool] ?? tool)
+        guard let versions = path.range(of: "/versions/", options: .backwards) else { return nil }
+        let folder = String(path[..<versions.lowerBound])
+        guard bundlePath(folder) == nil, let tool = folder.split(separator: "/").last.map(String.init),
+              path[versions.upperBound...].range(of: "^([0-9]+(\\.[0-9]+)+|bundles/[0-9]+(\\.[0-9]+)+[^/]*/[^/]+\\.app/.+)$", options: .regularExpression) != nil else { return nil }
+        return ("tool:" + folder, toolNames[tool] ?? tool)
     }
 
     public static func group(_ processes: [ProcessReading]) -> [AppReading] {
@@ -27,9 +27,12 @@ public enum ProcessGrouper {
             var bundle: String?
             var tool: (key: String, name: String)?
             while visited.insert(current.pid).inserted {
-                if let path = bundlePath(current.path) { bundle = path; break }
                 if let found = versionedTool(current.path) { tool = found; break }
-                guard current.parentPID > 1, let parent = byPID[current.parentPID] else { break }
+                if let path = bundlePath(current.path) { bundle = path; break }
+                // macOS starts XPC services such as WebKit's itself, so their parent doesn't lead to the app they work for.
+                let isService = current.parentPID <= 1 && current.responsiblePID != current.pid && current.path.contains(".xpc/")
+                let owner = isService ? current.responsiblePID : current.parentPID
+                guard owner > 1, let parent = byPID[owner] else { break }
                 current = parent
             }
             let key = bundle ?? tool?.key ?? "process:\(process.path.isEmpty ? process.name : process.path)"

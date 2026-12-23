@@ -24,6 +24,25 @@ import Testing
     #expect(editor?.processes.count == 3)
 }
 
+@Test func servicesGroupUnderTheAppTheyWorkFor() {
+    func webContent(_ pid: Int32, for app: Int32) -> ProcessReading {
+        ProcessReading(pid: pid, parentPID: 1, responsiblePID: app, name: "com.apple.WebKit.WebContent", path: "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent", memory: 1000, cpu: 5)
+    }
+    let rows = [
+        ProcessReading(pid: 10, parentPID: 1, responsiblePID: 10, name: "Browser", path: "/Applications/Browser.app/Contents/MacOS/Browser", memory: 100, cpu: 1),
+        ProcessReading(pid: 11, parentPID: 1, responsiblePID: 11, name: "Mail", path: "/Applications/Mail.app/Contents/MacOS/Mail", memory: 50, cpu: 1),
+        webContent(20, for: 10), webContent(21, for: 10), webContent(22, for: 11), webContent(23, for: 23), webContent(24, for: 0),
+        // left running by a terminal, so macOS ties it to that app, but it has a life of its own
+        ProcessReading(pid: 30, parentPID: 1, responsiblePID: 10, name: "server", path: "/usr/local/bin/server", memory: 10, cpu: 1)
+    ]
+    let grouped = ProcessGrouper.group(rows)
+    #expect(grouped.first { $0.name == "Browser" }?.memory == 2100)
+    #expect(grouped.first { $0.name == "Mail" }?.memory == 1050)
+    #expect(grouped.first { $0.name == "com.apple.WebKit.WebContent" }?.processes.map(\.pid) == [23, 24])
+    #expect(grouped.first { $0.name == "server" }?.memory == 10)
+    #expect(grouped.count == 4)
+}
+
 @Test func versionedToolsGroupAcrossVersionsWithReadableName() {
     let rows = [
         ProcessReading(pid: 30, parentPID: 1, name: "2.1.301", path: "/Users/me/.local/share/claude/versions/2.1.301", memory: 300, cpu: 3),
@@ -40,6 +59,29 @@ import Testing
     #expect(claude?.bundlePath == nil)
     #expect(grouped.contains { $0.name == "widget" })
     #expect(grouped.contains { $0.name == "3.12" })
+}
+
+@Test func versionedToolsShippedAsBundlesShareOneRow() {
+    let versions = "/Users/me/.local/share/claude/versions"
+    let rows = [
+        ProcessReading(pid: 30, parentPID: 1, name: "2.1.352", path: "\(versions)/2.1.352", memory: 300, cpu: 3),
+        ProcessReading(pid: 31, parentPID: 1, name: "claude", path: "\(versions)/bundles/2.1.356@ba0af4e8fa90.323e6907/claude.app/Contents/MacOS/claude", memory: 200, cpu: 2),
+        ProcessReading(pid: 32, parentPID: 1, name: "claude", path: "\(versions)/bundles/2.1.357@72a7498efce8.8dbba0e2/claude.app/Contents/MacOS/claude", memory: 100, cpu: 1),
+        ProcessReading(pid: 33, parentPID: 32, name: "node", path: "/usr/local/bin/node", memory: 50, cpu: 1),
+        // a versioned file inside an app still belongs to the app
+        ProcessReading(pid: 40, parentPID: 1, name: "1.4.0", path: "/Applications/Editor.app/Contents/widget/versions/1.4.0", memory: 10, cpu: 1),
+        // other apps kept in a folder called "versions" stay apart
+        ProcessReading(pid: 50, parentPID: 1, name: "Game", path: "/Users/me/versions/Game 1.app/Contents/MacOS/Game", memory: 5, cpu: 1),
+        ProcessReading(pid: 51, parentPID: 1, name: "Game", path: "/Users/me/versions/Game 2.app/Contents/MacOS/Game", memory: 5, cpu: 1)
+    ]
+    let grouped = ProcessGrouper.group(rows)
+    let claude = grouped.first { $0.name == "Claude Code" }
+    #expect(claude?.id == "tool:/Users/me/.local/share/claude")
+    #expect(claude?.bundlePath == nil)
+    #expect(claude?.memory == 650)
+    #expect(claude?.processes.count == 4)
+    #expect(Set(grouped.compactMap(\.bundlePath)) == ["/Applications/Editor.app", "/Users/me/versions/Game 1.app", "/Users/me/versions/Game 2.app"])
+    #expect(grouped.count == 4)
 }
 
 @Test func cyclesAndMissingParentsDoNotLoseProcesses() {

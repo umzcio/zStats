@@ -2,7 +2,7 @@
 #define CSTATS_H
 #include <stdint.h>
 typedef struct {
-    int32_t pid, parent;
+    int32_t pid, parent, responsible;
     uint32_t uid;
     uint64_t started, cpu_ns, memory, read_bytes, write_bytes, energy_nj;
     int io_valid, cpu_valid, memory_valid, energy_valid;

@@ -54,7 +54,7 @@ Open `Package.swift` in Xcode to develop. Run `swift test --disable-sandbox` for
 
 ## Measurement details
 
-System CPU is normalized across logical cores. Process CPU uses one core as 100%, and can exceed 100%. App memory sums process physical footprints (resident memory is the fallback when access is restricted); it need not equal system memory because accounting and shared memory differ. Processes are grouped by the outer .app bundle, then by their app ancestor. Background services remain separate groups.
+System CPU is normalized across logical cores. Process CPU uses one core as 100%, and can exceed 100%. App memory sums process physical footprints (resident memory is the fallback when access is restricted); it need not equal system memory because accounting and shared memory differ. Processes are grouped by the outer .app bundle, then by their app ancestor. Services that macOS runs for an app, such as WebKit's web pages, count toward that app; other background services remain separate groups.
 
 Disk I/O covers accessible physical disks; capacity is for the startup filesystem. Network rates include active `en` interfaces, excluding loopback, VPN and bridge interfaces to avoid double counting. Session traffic starts when zStats opens. Project discovery runs every 20 seconds and detects listening processes for the current user with a recognized runtime or project folder. No low-CPU process is automatically declared abandoned.
 

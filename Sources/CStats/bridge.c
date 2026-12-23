@@ -47,6 +47,25 @@ static pid_t zs_visible_parent(pid_t parent) {
     return parent;
 }
 
+/// The process macOS holds responsible for another, which ties an XPC service to the app it works for. Apple exports this
+/// without documenting it, so it is linked weakly: where it is missing, services are listed on their own.
+extern pid_t responsibility_get_pid_responsible_for_pid(pid_t pid) __attribute__((weak_import));
+
+/// proc_pidpath names a running app by its file, which doesn't always lead back to the app. Chromium browsers and Zoom
+/// hard-link theirs into a temporary folder, and the kernel reports whichever name was used last; an update replaces the
+/// file, which leaves no name at all. The path the process was launched with still holds.
+static void zs_launch_path(pid_t pid, char *path, size_t capacity) {
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+    size_t size = 0;
+    if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0) return;
+    char *data = calloc(1, size + 1);
+    if (!data) return;
+    // An argument count, the launch path, then the arguments. A relative path says nothing without its directory.
+    const char *launched = data + sizeof(int);
+    if (sysctl(mib, 3, data, &size, NULL, 0) == 0 && size > sizeof(int) && *launched == '/') strlcpy(path, launched, capacity);
+    free(data);
+}
+
 int zs_processes(ZSProcess **output) {
     *output = NULL;
     int bytes = proc_listallpids(NULL, 0);
@@ -66,8 +85,10 @@ int zs_processes(ZSProcess **output) {
         ZSProcess *r = &rows[used++];
         r->pid = pids[i]; r->parent = zs_visible_parent(b.pbi_ppid); r->uid = b.pbi_uid;
         r->started = b.pbi_start_tvsec * 1000000ULL + b.pbi_start_tvusec;
+        if (responsibility_get_pid_responsible_for_pid) r->responsible = responsibility_get_pid_responsible_for_pid(pids[i]);
         strlcpy(r->name, b.pbi_name[0] ? b.pbi_name : b.pbi_comm, sizeof(r->name));
         proc_pidpath(pids[i], r->path, sizeof(r->path));
+        if (!r->path[0] || strstr(r->path, ".code_sign_clone/")) zs_launch_path(pids[i], r->path, sizeof(r->path));
         struct proc_taskinfo task = {0};
         if (proc_pidinfo(pids[i], PROC_PIDTASKINFO, 0, &task, sizeof(task)) == sizeof(task)) {
             r->cpu_ns = task.pti_total_user + task.pti_total_system; r->cpu_valid = 1;

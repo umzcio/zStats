@@ -13,6 +13,8 @@ public struct ProcessReading: Identifiable, Sendable {
     public var id: Int32 { pid }
     public var pid: Int32
     public var parentPID: Int32
+    /// The process macOS holds responsible for this one, often itself. Zero or less when unknown.
+    public var responsiblePID: Int32
     public var name: String
     public var path: String
     public var memory: Double?
@@ -26,8 +28,8 @@ public struct ProcessReading: Identifiable, Sendable {
     public var started: UInt64
     public var uid: UInt32
     public var identity: ProcessIdentity { .init(pid: pid, started: started) }
-    public init(pid: Int32, parentPID: Int32, name: String, path: String, memory: Double? = nil, cpu: Double? = nil, readRate: Double? = nil, writeRate: Double? = nil, download: Double? = nil, upload: Double? = nil, gpu: Double? = nil, cpuWatts: Double? = nil, started: UInt64 = 0, uid: UInt32 = 0) {
-        self.pid = pid; self.parentPID = parentPID; self.name = name; self.path = path
+    public init(pid: Int32, parentPID: Int32, responsiblePID: Int32 = 0, name: String, path: String, memory: Double? = nil, cpu: Double? = nil, readRate: Double? = nil, writeRate: Double? = nil, download: Double? = nil, upload: Double? = nil, gpu: Double? = nil, cpuWatts: Double? = nil, started: UInt64 = 0, uid: UInt32 = 0) {
+        self.pid = pid; self.parentPID = parentPID; self.responsiblePID = responsiblePID; self.name = name; self.path = path
         self.memory = memory; self.cpu = cpu; self.readRate = readRate; self.writeRate = writeRate; self.started = started; self.uid = uid
         self.download = download; self.upload = upload; self.gpu = gpu; self.cpuWatts = cpuWatts
     }
